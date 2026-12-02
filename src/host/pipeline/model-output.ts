@@ -17,6 +17,61 @@ export type ModelOutputResult =
   | { ok: true; value: any }
   | { ok: false; code: 'MODEL_OUTPUT_TRUNCATED' | 'MODEL_OUTPUT_INVALID'; message: string; truncated: boolean }
 
+export type FailureCategory = 'truncated' | 'unreachable' | 'other'
+
+export const STRATEGY_ORDER = ['economy', 'balanced', 'quality'] as const
+export type ModelStrategyName = (typeof STRATEGY_ORDER)[number]
+
+export const STRATEGY_BUDGETS: Record<ModelStrategyName, number> = {
+  economy: 10000,
+  balanced: 20000,
+  quality: 50000,
+}
+
+/** 升一档模型使用策略：economy→balanced→quality；已是最高档返回 null。 */
+export function nextStrategy(current: string | null | undefined): ModelStrategyName | null {
+  if (current === 'economy') return 'balanced'
+  if (current === 'balanced') return 'quality'
+  return null
+}
+
+/**
+ * C-2：模型/任务失败归因分类。
+ * 区分：truncated（输出被截断）、unreachable（模型不可达/凭据/网络）、other（其它错误）。
+ */
+export function classifyFailure(input: {
+  errorCode?: string | null
+  finishKind?: string | null
+  failureCode?: string | null
+  errorDetail?: string | null
+}): FailureCategory {
+  const code = String(input.errorCode ?? input.failureCode ?? '').toUpperCase()
+  const finish = String(input.finishKind ?? '').toLowerCase()
+  const detail = String(input.errorDetail ?? '').toLowerCase()
+  if (code === 'MODEL_OUTPUT_TRUNCATED' || finish === 'max-tokens') return 'truncated'
+  if (
+    code === 'MODEL_CALL_FAILED'
+    || code.includes('AUTH')
+    || code.includes('UNAUTHORIZED')
+    || code.includes('FORBIDDEN')
+    || code.includes('NETWORK')
+    || code.includes('TIMEOUT')
+    || code.includes('UNAVAILABLE')
+    || code.includes('UNREACHABLE')
+    || detail.includes('llm 服务不可用')
+    || detail.includes('无法调用模型')
+    || detail.includes('econnrefused')
+    || detail.includes('enotfound')
+    || detail.includes('etimedout')
+    || detail.includes('401')
+    || detail.includes('403')
+    || detail.includes('baseurl')
+  ) {
+    return 'unreachable'
+  }
+  return 'other'
+}
+
 /** 每个生成步骤最多尝试次数（首次 + 截断后加倍预算重试一次）。 */
 export const MAX_OUTPUT_ATTEMPTS = 2
 

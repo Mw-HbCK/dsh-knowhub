@@ -55,6 +55,9 @@ const tests = [
   ['知识质量规则检查', 'tests/quality.test.mjs'],
   ['Archify 图表集成', 'tests/diagrams.test.mjs'],
   ['运行版本过期对比（C-3）', 'tests/version-check.test.mjs'],
+  ['待审核一键自检（C-1）', 'tests/review-selfcheck.test.mjs'],
+  ['模型截断归因与升档重试（C-2）', 'tests/truncation-retry.test.mjs'],
+  ['注入摘要预览（C-4）', 'tests/injection-preview.test.mjs'],
   ['客户端交互', 'tests/ui-interaction.test.mjs'],
 ]
 

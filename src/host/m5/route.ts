@@ -12,6 +12,7 @@ import { buildOverview, listDocumentsAcrossKbs } from '../overview.js'
 import { readSettings, settingsSnapshot, writeSettings } from '../settings.js'
 import { backupStats, createBackup, listBackups, migrateStorage, previewBackup, restoreBackup } from '../backup.js'
 import { distillText, listDistillRuns } from '../distill.js'
+import { previewKnowledgeDigest, type InjectionPreviewOverrides } from '../inject.js'
 import { resolveScope } from '../scope.js'
 
 interface RouteContext {
@@ -94,6 +95,35 @@ export async function handleM5Request(route: RouteContext): Promise<boolean> {
 
   if (method === 'GET' && path === '/settings') {
     await fail(res, async () => { writeOk(res, settingsSnapshot(db(), config)) })
+    return true
+  }
+
+  if (method === 'GET' && path === '/injection/preview') {
+    await fail(res, async () => {
+      // 安全约束：作用域一律由服务端按当前进程 cwd 反查得出，忽略任何客户端企图扩大范围的参数。
+      const scope = await resolveScope(ctx, process.cwd())
+      const parseBool = (key: string): boolean | undefined => {
+        const v = url.searchParams.get(key)
+        if (v === null || v === '') return undefined
+        if (v === '1' || v === 'true') return true
+        if (v === '0' || v === 'false') return false
+        return undefined
+      }
+      const parseNum = (key: string): number | undefined => {
+        const v = url.searchParams.get(key)
+        if (v === null || v === '') return undefined
+        const n = Number(v)
+        return Number.isFinite(n) ? n : undefined
+      }
+      const overrides: InjectionPreviewOverrides = {
+        injectEnabled: parseBool('injectEnabled'),
+        injectIncludeUser: parseBool('injectIncludeUser'),
+        injectIncludeWorkspace: parseBool('injectIncludeWorkspace'),
+        injectMaxChars: parseNum('injectMaxChars'),
+        injectMaxTitles: parseNum('injectMaxTitles'),
+      }
+      writeOk(res, previewKnowledgeDigest(config, scope, overrides))
+    })
     return true
   }
 

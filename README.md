@@ -194,7 +194,7 @@ cmd /c mklink /J "$env:USERPROFILE\.dsh\profiles\knowhub\node_modules\dsh-knowhu
 | 知识与版本 | `GET\|POST /kb/:id/docs`、`GET\|PATCH /kb/:id/docs/:docId`、`POST /kb/:id/docs/:docId/parent\|feedback\|review\|restore`、`GET /kb/:id/docs/:docId/versions`、`…/versions/:v`、`…/diff`、`…/export`、`GET /kb/:id/export`、`POST /kb/:id/import`、`GET /documents` |
 | 检索与概览 | `GET /search`、`GET /overview` |
 | 审核 | `GET /review`、`/review/log`、`/review/proposals/:id`、`POST /review/proposals/:id/approve\|reject`、`GET /review/proposals/:id/diff`、`GET /review/conflicts/:id/diff`、`POST /review/conflicts/:id/resolve`、`POST /review/bulk`、`POST /kb/:id/proposals` |
-| 设置与备份 | `GET\|PATCH /settings`、`POST /settings/storage/migrate`、`GET\|POST /backups`、`GET /backups/stats`、`GET /backups/:id/preview`、`POST /backups/:id/restore` |
+| 设置与备份 | `GET\|PATCH /settings`、`GET /injection/preview`、`POST /settings/storage/migrate`、`GET\|POST /backups`、`GET /backups/stats`、`GET /backups/:id/preview`、`POST /backups/:id/restore` |
 | 提炼 | `POST /distill`、`GET /distill/runs` |
 
 ## 数据与存储

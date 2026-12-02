@@ -597,7 +597,7 @@ export interface StartInitializeInput {
 /** 创建并异步启动初始化任务；已有运行中的初始化任务时返回 duplicate。 */
 export function startInitializeTask(input: StartInitializeInput): { task: TaskRow; duplicate: boolean } {
   const { db, kb } = input
-  const result = createTask(db, { kbId: kb.id, kind: 'initialize', idemKey: 'initialize:' + kb.id, input: { workspaceId: input.workspaceId ?? kb.workspaceId } })
+  const result = createTask(db, { kbId: kb.id, kind: 'initialize', idemKey: 'initialize:' + kb.id, input: { workspaceId: input.workspaceId ?? kb.workspaceId, strategy: kb.modelStrategy } })
   if (result.duplicate) return result
   const taskId = result.task.id
   const executor = (context: { signal: AbortSignal; progress: (percent: number, stage?: string) => void; log: (level: 'info' | 'warn' | 'error', message: string) => void }): Promise<any> =>
