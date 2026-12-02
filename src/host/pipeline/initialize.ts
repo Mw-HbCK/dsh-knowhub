@@ -64,13 +64,13 @@ interface PlannedCall {
 }
 
 function planCalls(strategy: Strategy): PlannedCall[] {
-  const cardsCore: PlannedCall = { purpose: 'cards-core', area: 'cards', topics: ['技术选型与决策', '已知问题与风险'] }
+  const cardsCore: PlannedCall = { purpose: 'cards-core', area: 'cards', topics: ['架构取舍与技术决策', '已落地的开发规范与接口契约', '真实坑点与运行限制'] }
   if (strategy === 'economy') return [cardsCore]
-  const memoryCore: PlannedCall = { purpose: 'memory-core', area: 'memory', topics: ['项目背景与长期事实', '项目约定与协作偏好'] }
+  const memoryCore: PlannedCall = { purpose: 'memory-core', area: 'memory', topics: ['跨会话硬前提与红线约束', '明确表达的协作与输出偏好'] }
   if (strategy === 'balanced') return [cardsCore, memoryCore]
   return [
     cardsCore,
-    { purpose: 'cards-actions', area: 'cards', topics: ['待办事项与待确认问题'] },
+    { purpose: 'cards-actions', area: 'cards', topics: ['明确未完成的待办事项'] },
     memoryCore,
   ]
 }
@@ -229,6 +229,95 @@ async function readEvidenceFiles(root: string, entries: WikiPlanEntry[], knownPa
   return parts.join('\n')
 }
 
+/**
+ * 规范化知识正文排版：解决 Markdown 单换行/空格粘连导致的「文字壁」问题。
+ * - todo：确保「状态：待处理/已阻塞/...」独占首段，与正文之间以空行（\n\n）分隔；
+ * - memory/preference：确保「适用范围：…」「调用条件：…」独立成段，不粘在正文末尾同一行。
+ */
+export function normalizeKnowledgeBody(kind: string, body: string): string {
+  let out = String(body ?? '').replace(/\r\n/g, '\n').trim()
+  if (kind === 'todo') {
+    const match = /^(状态[:：](?:待处理|进行中|已阻塞|已完成|已取消))[ \t]*(?:\n[ \t]*|\s+)([\s\S]+)$/.exec(out)
+    if (match) {
+      out = match[1]!.trim() + '\n\n' + match[2]!.trim()
+    }
+  }
+  if (kind === 'memory' || kind === 'preference') {
+    out = out.replace(/([^\n])[ \t]*(?:\n[ \t]*|[ \t]+)(适用范围[:：])/g, '$1\n\n$2')
+    out = out.replace(/([^\n])[ \t]*(?:\n[ \t]*|[ \t]+)(调用条件[:：])/g, '$1\n\n$2')
+  }
+  return out.replace(/\n{3,}/g, '\n\n').trim()
+}
+
+const FILE_REF_EXTRACT = /(?:^|[\s`'"（(])([A-Za-z0-9_.\-/]+\.(?:ts|tsx|js|jsx|mjs|cjs|json|md|py|css|scss|yml|yaml|toml|sh|html|cmd|bat|ps1))(?=$|[\s`'"）)，。；;:：])/g
+
+const NOISE_UNCERTAIN_PATTERN = /^(?:是否已有.*(?:负责人|时间点|排期)|材料未(?:覆盖|提及|记录).*(?:编码风格|提交信息|分支策略|负责人|时间点|排期))/
+
+/** 从仓库关键配置、设计文档与源码中提取真实信号（TODO/FIXME + 关键配置摘录），补强卡片与记忆的事实底座。 */
+async function extractRepoSignals(root: string, index: ProjectIndex, alreadyRead: Set<string>, maxChars: number): Promise<string> {
+  const parts: string[] = []
+  let used = 0
+
+  // 1) 读取尚未进入 keySnippets 的关键配置与设计/规范/许可类文档（如 config.yaml、docs/DESIGN.md、docs/LICENSES.md、ROADMAP）
+  const extraDocs = index.files.filter((file) =>
+    !alreadyRead.has(file.path)
+    && (
+      /^(?:config|settings|app)\.(?:ya?ml|json|toml)$/i.test(file.path)
+      || /^(?:docs\/)?(?:licenses?|roadmap|changelog|conventions?|rules?)[^/]*\.md$/i.test(file.path)
+      || /^ROADMAP.*\.md$/i.test(file.path)
+    ),
+  )
+  for (const file of extraDocs.slice(0, 3)) {
+    if (used >= maxChars) break
+    try {
+      const text = await fs.readFile(join(root, file.path), 'utf8')
+      const slice = text.slice(0, Math.min(2000, maxChars - used))
+      if (slice.trim() === '') continue
+      parts.push('--- ' + file.path + ' ---\n' + slice)
+      used += slice.length
+    } catch { /* ignore */ }
+  }
+
+  // 2) 扫描最多 40 个源码/文档文件中的真实 TODO / FIXME / HACK 注释
+  const todoHits: string[] = []
+  const scanTargets = index.files.filter((file) => /\.(?:ts|tsx|js|jsx|mjs|cjs|py|go|rs|java|md|ya?ml)$/i.test(file.path)).slice(0, 40)
+  for (const file of scanTargets) {
+    if (todoHits.length >= 12) break
+    try {
+      const text = await fs.readFile(join(root, file.path), 'utf8')
+      const lines = text.split('\n')
+      for (let i = 0; i < lines.length && todoHits.length < 12; i += 1) {
+        const line = lines[i]!.trim()
+        if (/\b(TODO|FIXME|HACK)\b[:：\s]/i.test(line) && line.length <= 180) {
+          todoHits.push('- ' + file.path + ':' + (i + 1) + ' ' + line)
+        }
+      }
+    } catch { /* ignore */ }
+  }
+  if (todoHits.length > 0) {
+    parts.push('代码与文档中的 TODO/FIXME 信号：\n' + todoHits.join('\n'))
+  }
+
+  return parts.join('\n\n').slice(0, maxChars)
+}
+
+/** 汇总本轮已生成的 Repo Wiki 精华，供卡片与记忆直接提炼高价值结论，避免盲人摸象。 */
+function buildWikiDigestForEnrichment(wikis: Array<{ title: string; body: string; sources: string[] }>, maxChars: number): string {
+  if (wikis.length === 0) return ''
+  const perDocCap = Math.max(400, Math.floor(maxChars / Math.max(1, wikis.length)))
+  const parts: string[] = []
+  let used = 0
+  for (const wiki of wikis) {
+    if (used >= maxChars) break
+    const srcText = wiki.sources.length > 0 ? '（来源：' + wiki.sources.slice(0, 5).join('、') + '）' : ''
+    const snippet = wiki.body.slice(0, Math.min(perDocCap, maxChars - used)).trim()
+    const block = '### 《' + wiki.title + '》' + srcText + '\n' + snippet
+    parts.push(block)
+    used += block.length
+  }
+  return parts.join('\n\n')
+}
+
 interface CandidateDoc {
   title: string
   kind: string
@@ -251,18 +340,32 @@ function validateDocuments(raw: any, knownPaths: Set<string>, secrets: { root: s
     if (title === '' || title.length > 120) { rejected.push('标题为空或超过 120 字符：' + String(item?.title ?? '').slice(0, 60)); continue }
     if (body.length < 40) { rejected.push('正文过短，已丢弃：' + title); continue }
     const sanitized = sanitizeModelText(body.slice(0, 20000), secrets)
-    body = sanitized.text
     const kindRaw = typeof item?.kind === 'string' ? item.kind.trim() : 'wiki'
     const kind = DOC_KINDS.has(kindRaw) ? kindRaw : 'wiki'
+    body = normalizeKnowledgeBody(kind, sanitized.text)
     const tags = Array.isArray(item?.tags) ? item.tags.map((tag: any) => String(tag).trim()).filter((tag: string) => tag !== '').slice(0, 10) : []
     const rawSources = Array.isArray(item?.sources) ? item.sources.map((source: any) => String(source).replace(/^\.\//, '').trim()) : []
     const sources = rawSources.filter((source: string) => knownPaths.has(source))
     const unknownSources = rawSources.filter((source: string) => !knownPaths.has(source))
+    // 自动补全正文中明确提及且真实存在于索引里的相对路径文件，避免模型漏填 sources 触发误报。
+    const sourceSet = new Set(sources)
+    for (const match of body.matchAll(FILE_REF_EXTRACT)) {
+      const ref = String(match[1]).replace(/^\.\//, '')
+      if (!ref.includes('://') && knownPaths.has(ref) && !sourceSet.has(ref) && sources.length < 12) {
+        sourceSet.add(ref)
+        sources.push(ref)
+      }
+    }
     const rawConfidence = typeof item?.confidence === 'number' && Number.isFinite(item.confidence) ? item.confidence : 0.5
     let confidence = Math.max(0, Math.min(1, rawConfidence))
     let verifyState = 'inferred'
     if (sources.length === 0) { verifyState = 'unverified'; confidence = Math.min(confidence, 0.3) }
-    const uncertain = Array.isArray(item?.uncertain) ? item.uncertain.map((value: any) => String(value).trim()).filter((value: string) => value !== '').slice(0, 20) : []
+    const uncertain = Array.isArray(item?.uncertain)
+      ? item.uncertain
+        .map((value: any) => String(value).trim())
+        .filter((value: string) => value !== '' && !NOISE_UNCERTAIN_PATTERN.test(value))
+        .slice(0, 20)
+      : []
     if (unknownSources.length > 0) uncertain.push('模型引用了索引中不存在的文件，已剔除：' + unknownSources.slice(0, 5).join('、'))
     if (sanitized.removed > 0) uncertain.push('正文中已移除 ' + sanitized.removed + ' 处绝对路径或疑似密钥')
     documents.push({ title, kind, tags, confidence, sources, body, uncertain, verifyState })
@@ -494,6 +597,7 @@ export async function runInitialize(deps: InitializeDeps): Promise<any> {
     const outlineIndexBySlug = new Map(outline.map((entry, index) => [slugify(entry.title), index]))
     const parentSlugByDocSlug = new Map(outline.map((entry) => [slugify(entry.title), entry.parentTitle ? slugify(entry.parentTitle) : null]))
     const baseFacts = context.slice(0, 4000)
+    const generatedWikis: Array<{ title: string; body: string; sources: string[] }> = []
     for (let start = 0; start < outline.length; start += groupSize) {
       const group = outline.slice(start, start + groupSize)
       ensureNotAborted(signal)
@@ -504,6 +608,7 @@ export async function runInitialize(deps: InitializeDeps): Promise<any> {
       const docs = await executeCall({ purpose: 'wiki-write' }, prompt, 'documents')
       if (docs) {
         const sorted = [...docs].sort((a: CandidateDoc, b: CandidateDoc) => (outlineIndexBySlug.get(slugify(a.title)) ?? 999) - (outlineIndexBySlug.get(slugify(b.title)) ?? 999))
+        for (const item of sorted) generatedWikis.push({ title: item.title, body: item.body, sources: item.sources })
         let extraFlags: Map<string, string[]> | undefined
         if (readSettings(db).qualityModelCheck) {
           extraFlags = new Map<string, string[]>()
@@ -517,17 +622,36 @@ export async function runInitialize(deps: InitializeDeps): Promise<any> {
       }
     }
 
-    // 4c) 知识卡片与长期记忆两条线（主题规划保持不变，Prompt 已分层到 prompts/）。
+    // 4c) 知识卡片与长期记忆两条线：喂入本轮已生成的 Wiki 精华 + 真实配置/TODO 信号，并跨调用透传已产出清单去重。
+    const wikiDigest = buildWikiDigestForEnrichment(generatedWikis, strategy === 'economy' ? 4000 : strategy === 'balanced' ? 8000 : 12000)
+    const repoSignals = await extractRepoSignals(root, index, new Set(keySnippets.map((item) => item.path)), strategy === 'economy' ? 2500 : 5000)
+    const enrichmentParts = [context.slice(0, Math.max(6000, Math.floor(limits.maxContextChars * 0.55)))]
+    if (wikiDigest !== '') enrichmentParts.push('\n## 本轮已生成的 Repo Wiki 精华（请从中沉淀高价值卡片/记忆，不要照抄常识）\n' + wikiDigest)
+    if (repoSignals !== '') enrichmentParts.push('\n## 仓库关键配置与 TODO/FIXME 真实信号\n' + repoSignals)
+    const enrichmentContext = enrichmentParts.join('\n').slice(0, limits.maxContextChars)
+
+    const producedNonWiki: Array<{ title: string; kind: string; lead: string }> = []
+    const formatExistingSummary = (): string => producedNonWiki.map((item) => '- [' + item.kind + '] 《' + item.title + '》：' + item.lead).join('\n')
+
     const lineCalls = planCalls(strategy)
     for (let position = 0; position < lineCalls.length; position += 1) {
       const planned = lineCalls[position]
       if (!planned) continue
       ensureNotAborted(signal)
       progress(82 + Math.round((position / lineCalls.length) * 10), '调用模型生成' + AREA_LABELS[planned.area] + '：' + planned.topics.join('、'))
-      const prompt = planned.area === 'cards' ? buildCardsPrompt(planned.topics, context) : buildMemoryPrompt(planned.topics, context)
+      const existingSummary = formatExistingSummary()
+      const prompt = planned.area === 'cards'
+        ? buildCardsPrompt(planned.topics, enrichmentContext, existingSummary)
+        : buildMemoryPrompt(planned.topics, enrichmentContext, existingSummary)
       log('info', '调用模型（' + planned.purpose + '，主题：' + planned.topics.join('、') + '，提示长度 ' + prompt.length + ' 字符）')
       const docs = await executeCall(planned, prompt, 'documents')
-      if (docs) await storeCandidates(docs)
+      if (docs) {
+        for (const item of docs) {
+          const lead = item.body.replace(/\s+/g, ' ').trim().slice(0, 60)
+          producedNonWiki.push({ title: item.title, kind: item.kind, lead })
+        }
+        await storeCandidates(docs)
+      }
     }
 
     if (created.length === 0 && conflicts.length === 0) {

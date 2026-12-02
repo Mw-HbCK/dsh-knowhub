@@ -134,6 +134,12 @@ export function runQualityChecks(input: QualityCheckInput): string[] {
     flags.push('翻译腔检查：正文高频出现「该模块负责/主要用于/通过调用」类代码翻译表述（' + translationHits + ' 次），建议直接说明机制、因果与设计意图')
   }
 
+  // 12) 文字壁检查：260 字以上却全文挤在同一段内，可读性差。
+  const trimmedBody = body.trim()
+  if (trimmedBody.length >= 260 && !trimmedBody.includes('\n\n') && lines.length <= 2) {
+    flags.push('排版检查：正文超过 260 字且未分段，建议按「结论 → 原因/机制 → 注意事项」拆成 2-3 个短段')
+  }
+
   return flags.slice(0, 10)
 }
 
