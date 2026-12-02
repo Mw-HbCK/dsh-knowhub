@@ -1,6 +1,9 @@
 // W4：规则质检（runQualityChecks 纯函数）——套话/重复/列表占比/空泛标题/来源/引用/记忆结构/待办状态行。
 import assert from 'node:assert/strict'
 import { runQualityChecks } from '../lib/host/pipeline/quality.js'
+import { buildCardsPrompt } from '../lib/host/pipeline/prompts/cards.js'
+import { buildMemoryPrompt } from '../lib/host/pipeline/prompts/memory.js'
+import { buildWikiPlanPrompt } from '../lib/host/pipeline/prompts/wiki-plan.js'
 
 let passed = 0
 const failures = []
@@ -63,6 +66,38 @@ await test('todo 首行状态标记校验', () => {
   assert.ok(bad.some((flag) => flag.includes('状态标记')))
   const good = runQualityChecks({ title: '补文档', kind: 'todo', body: '状态：待处理\n补齐回滚章节的说明文档，原因是当前缺失。', sources: [] })
   assert.ok(!good.some((flag) => flag.includes('状态标记')))
+})
+
+await test('死板填表腔（多次「未记录」）、加粗列表堆砌与代码翻译腔被标记', () => {
+  const formBody = '决策主题：采用 SQLite。\n背景：未记录\n考虑过的方案：未记录\n当前状态：未记录'
+  assert.ok(runQualityChecks({ title: '存储选型', kind: 'decision', body: formBody, sources: [] }).some((f) => f.includes('填表检查')))
+
+  const boldListBody = [
+    '系统组成如下：',
+    '- **路由层**：接收 HTTP 请求并分发。',
+    '- **存储层**：保存文档与索引。',
+    '- **任务层**：管理后台异步任务。',
+    '- **审核层**：处理人工审批流程。',
+    '- **检索层**：执行全文搜索查询。',
+  ].join('\n')
+  assert.ok(runQualityChecks({ ...cleanWiki, body: boldListBody }).some((f) => f.includes('表达检查')))
+
+  const transBody = '该模块负责解析请求参数。它主要用于校验输入并负责处理异常，最后通过调用存储接口完成写入。'
+  assert.ok(runQualityChecks({ ...cleanWiki, body: transBody }).some((f) => f.includes('翻译腔检查')))
+})
+
+await test('Prompt 契约：卡片与记忆提示词包含完整类型标签与测试锚点', () => {
+  const cards = buildCardsPrompt(['技术选型'], '上下文')
+  assert.ok(cards.includes('「知识卡片」候选'))
+  for (const tag of ['- decision', '- convention', '- issue', '- todo']) assert.ok(cards.includes(tag), 'cards 缺少 ' + tag)
+
+  const mem = buildMemoryPrompt(['长期事实'], '上下文')
+  assert.ok(mem.includes('「长期记忆」候选'))
+  for (const tag of ['- memory', '- preference']) assert.ok(mem.includes(tag), 'memory 缺少 ' + tag)
+
+  const plan = buildWikiPlanPrompt('上下文', 8)
+  assert.ok(plan.includes('文档大纲'))
+  assert.ok(plan.includes('认知路径'))
 })
 
 console.log('')

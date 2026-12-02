@@ -123,15 +123,23 @@ function escapeRegex(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
 
-/** 读取关键文件摘录补强上下文：README 优先、其次入口文件；只读已进入索引的文件（敏感文件已被索引排除），读不到就跳过。 */
+/** 读取关键文件摘录补强上下文：README 优先、其次架构/说明文档与入口文件；只读已进入索引的文件（敏感文件已被索引排除），读不到就跳过。 */
 async function readKeyFileSnippets(root: string, index: ProjectIndex): Promise<Array<{ path: string; text: string }>> {
   const known = new Set(index.files.map((file) => file.path))
+  const seen = new Set<string>()
   const picks: Array<{ path: string; cap: number }> = []
-  const readme = index.files.find((file) => /^readme(\.[a-z-]+)?\.md$/i.test(file.path))
-  if (readme) picks.push({ path: readme.path, cap: 6000 })
-  for (const hint of index.stack.entryHints.slice(0, 2)) {
-    if (known.has(hint) && hint !== readme?.path) picks.push({ path: hint, cap: 2500 })
+  const addPick = (path: string | undefined, cap: number): void => {
+    if (!path || !known.has(path) || seen.has(path)) return
+    seen.add(path)
+    picks.push({ path, cap })
   }
+  const readme = index.files.find((file) => /^readme(\.[a-z-]+)?\.md$/i.test(file.path))
+  addPick(readme?.path, 6000)
+  // 架构/设计文档能直接提供人类视角的心智模型与设计意图（最多取 2 篇）。
+  const archDocs = index.files.filter((file) => /^(?:docs\/)?(?:architecture|design|overview|data-model|contributing)(\.[a-z-]+)?\.md$/i.test(file.path))
+  for (const doc of archDocs.slice(0, 2)) addPick(doc.path, 2500)
+  for (const hint of index.stack.entryHints.slice(0, 3)) addPick(hint, 2500)
+
   const snippets: Array<{ path: string; text: string }> = []
   for (const pick of picks) {
     try {
@@ -144,12 +152,29 @@ async function readKeyFileSnippets(root: string, index: ProjectIndex): Promise<A
   return snippets
 }
 
+/** 按前两级目录统计文件分布，帮助规划模型快速把握项目结构重心，而不是盯着扁平文件列表。 */
+function summarizeAreas(index: ProjectIndex): string {
+  const counts = new Map<string, number>()
+  for (const file of index.files) {
+    const parts = file.path.split('/')
+    const area = parts.length === 1 ? '(根目录)' : parts.length === 2 ? parts[0]! : parts[0]! + '/' + parts[1]!
+    counts.set(area, (counts.get(area) ?? 0) + 1)
+  }
+  return [...counts.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 12)
+    .map(([area, count]) => area + '(' + count + ')')
+    .join('、')
+}
+
 function buildContext(index: ProjectIndex, strategy: Strategy, keySnippets: Array<{ path: string; text: string }> = []): string {
   const limits = STRATEGY_LIMITS[strategy]
   const parts: string[] = []
   parts.push('项目根：<项目根>')
   parts.push('文件总数：' + index.fileCount + '（文本文件 ' + index.textFileCount + '，已计算内容哈希的文件数见索引）')
   parts.push('语言分布：' + index.byLanguage.slice(0, 8).map((item) => item.language + '(' + item.count + ')').join('、'))
+  const areas = summarizeAreas(index)
+  if (areas !== '') parts.push('主要区域分布：' + areas)
   parts.push('目录摘要（部分）：')
   parts.push(index.tree.slice(0, 60).join('\n'))
   parts.push('识别到的框架/工具：' + (index.stack.frameworks.join('、') || '（未从依赖中识别）'))
@@ -184,13 +209,14 @@ async function readEvidenceFiles(root: string, entries: WikiPlanEntry[], knownPa
   const seen = new Set<string>()
   const parts: string[] = []
   let used = 0
+  const perFileCap = capChars >= 18000 ? 4000 : 3000
   for (const entry of entries) {
     for (const path of entry.evidence) {
       if (seen.has(path) || !knownPaths.has(path)) continue
       seen.add(path)
       try {
         const text = await fs.readFile(join(root, path), 'utf8')
-        const slice = text.slice(0, 3000)
+        const slice = text.slice(0, perFileCap)
         if (used + slice.length > capChars) return parts.join('\n')
         parts.push('--- ' + path + ' ---')
         parts.push(slice)

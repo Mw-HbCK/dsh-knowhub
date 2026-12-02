@@ -1,9 +1,8 @@
 /**
  * L1 任务 Prompt：Repo Wiki 结构规划（两段式生成的第一段）。
  *
- * 取代旧的写死主题表：先让模型依据项目实际产出一份文档大纲（篇目、目的、类型倾向、
- * 证据文件、父篇），经代码校验后才进入按篇生成。大纲决定整库结构，因此这里的规则
- * 强调「按项目实际增减合并、不得凑数」；参考结构只是启发，不是模板。
+ * 按人类接手项目的认知路径来规划文档大纲（问题域、核心机制、关键数据流与边界），
+ * 而不是机械按目录/文件夹切片；经代码校验后进入按篇生成。
  */
 import { writingRulesBlock } from './writing-rules.js'
 import { slugify } from '../../search.js'
@@ -29,28 +28,25 @@ export interface WikiPlanEntry {
 
 export function buildWikiPlanPrompt(context: string, maxDocs: number): string {
   return [
-    '你是知枢 KnowHub 的项目文档结构规划师。请只依据下面提供的仓库事实，为这个项目规划 Repo Wiki 的文档大纲（本轮只做规划，不写正文）。',
+    '你是知枢 KnowHub 的项目文档结构规划师。请只依据下面提供的仓库事实，以资深同事为新接手同事整理知识库的视角，规划 Repo Wiki 的文档大纲（本轮只做规划，不写正文）。',
     ...writingRulesBlock(),
     '',
     '规划要求：',
-    '1. 大纲必须贴合这个项目本身的规模与结构：小项目可以只有 2-3 篇；复杂项目才拆分更多篇目。不要套用固定目录，不要为了凑满篇数而拆分或编造主题。',
-    '2. 可以参考但不要照搬这些常见篇目：项目总览（解决什么问题、面向什么场景、核心能力、如何启动）、系统架构（组成部分与关系、数据与控制流、外部依赖）、核心模块（职责、机制、依赖）、工作流程（入口、处理过程、状态变化）、关键接口与数据结构、技术决策、真实问题与经验。项目没有的内容就不要规划。',
-    '3. 每篇给出：title（准确具体的标题）、purpose（一句话说明这篇要让读者理解什么）、angle（从 ' + WIKI_ANGLES.join(' / ') + ' 中选最贴切的一个）、evidence（支撑这篇的文件相对路径，只能用下方材料中真实存在的路径）、parent（父篇标题或 null）。',
-    '4. 父级负责整体、子级负责具体问题；层级最多两层；不要让多篇重复覆盖同一内容——重叠时合并为一篇。',
-    '5. 总篇数不超过 ' + maxDocs + ' 篇。',
-    '6. 图表简报（可选，多数篇目不需要）：只有当这一篇讲的是系统架构、复杂模块依赖、多阶段流程、数据流、多组件交互或明显层级结构时，才给出 diagram：type 从 architecture / workflow / sequence / dataflow / lifecycle / erd / tree / class / timeline / waterfall 中选最贴切的一个，reason 一句话说明图示价值，sources 填画图依据的文件（必须是该篇 evidence 的子集）。简短概念、单个参数、内容很少的篇目不要给 diagram，不要为了数量硬画。',
+    '1. 按「人理解这个项目的认知路径」切分篇目，而不是按文件夹名字机械切片：优先按核心问题域、端到端主流程、数据与状态模型、关键设计边界来组织，让读者顺着大纲就能看懂项目怎么运转。',
+    '2. 规模贴合实际：小项目 2-3 篇讲透即可，复杂项目才进一步拆分；宁可合并成脉络连贯的一篇，也不要为了凑满篇数拆出一堆薄片或编造主题。',
+    '3. 可参考但不要照搬的常见维度：项目定位与快速上手、整体架构与分层边界、一条核心业务主流程（入口→处理→落盘/返回）、数据存储与一致性机制、关键对外接口/扩展点、重要设计取舍与已知约束。项目没有的内容不规划。',
+    '4. 每篇给出：title（具体说明主题或问题的标题，如「宿主插件如何挂载到 DSH」而非「host 模块介绍」）、purpose（一句话说明读者看完这篇能搞懂什么关键问题）、angle（从 ' + WIKI_ANGLES.join(' / ') + ' 中选最贴切的一个）、evidence（支撑这篇的核心文件相对路径，只能用下方材料中真实存在的路径，优先挑最能说明机制的 3-8 个文件）、parent（父篇标题或 null）。',
+    '5. 父篇讲全局脉络、子篇讲具体机制；层级最多两层；重叠主题合并为一篇，不要让多篇重复覆盖同一块代码。',
+    '6. 总篇数不超过 ' + maxDocs + ' 篇。',
+    '7. 图表简报（可选，多数篇目不需要）：只有当这一篇讲的是系统架构、复杂模块依赖、多阶段流程、数据流、多组件交互或明显层级结构时，才给出 diagram：type 从 architecture / workflow / sequence / dataflow / lifecycle / erd / tree / class / timeline / waterfall 中选最贴切的一个，reason 一句话说明图示价值，sources 填画图依据的文件（必须是该篇 evidence 的子集）。简短概念、单个参数、内容很少的篇目不要给 diagram，不要为了数量硬画。',
     '输出 JSON 结构：',
-    '{"documents":[{"title":"文档标题","purpose":"一句话目的","angle":"module","evidence":["相对路径"],"parent":null,"diagram":null}]}。需要图表时 diagram 填 {"type":"architecture","reason":"一句话理由","sources":["相对路径"]}。',
+    '{"documents":[{"title":"文档标题","purpose":"读者看完能搞懂什么问题","angle":"module","evidence":["相对路径"],"parent":null,"diagram":null}]}。需要图表时 diagram 填 {"type":"architecture","reason":"一句话理由","sources":["相对路径"]}。',
     '',
     '仓库事实：',
     context,
   ].join('\n')
 }
 
-/**
- * 校验并规整规划输出：标题去重、证据过滤到索引内文件、父篇必须指向大纲内的另一篇、
- * 父子不成环、层级压平到两层、按父先子后的拓扑序返回。返回条目与被丢弃条目的原因。
- */
 /** 支持自动生成的图表类型（与捆绑 Archify 的 schemas 对齐；explainer 是长文图文，不作文档图表）。 */
 export const DIAGRAM_TYPES = ['architecture', 'workflow', 'sequence', 'dataflow', 'lifecycle', 'erd', 'tree', 'class', 'timeline', 'waterfall'] as const
 
@@ -74,6 +70,10 @@ export function parseDiagramBrief(raw: unknown, evidence: string[]): DiagramBrie
   return { type, reason, sources: sources.length > 0 ? sources : evidence.slice(0, 8) }
 }
 
+/**
+ * 校验并规整规划输出：标题去重、证据过滤到索引内文件、父篇必须指向大纲内的另一篇、
+ * 父子不成环、层级压平到两层、按父先子后的拓扑序返回。返回条目与被丢弃条目的原因。
+ */
 export function parseWikiPlan(raw: any, knownPaths: Set<string>, maxDocs: number): { entries: WikiPlanEntry[]; dropped: string[] } {
   const dropped: string[] = []
   const list = Array.isArray(raw?.documents) ? raw.documents : []

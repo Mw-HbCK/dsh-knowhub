@@ -114,7 +114,27 @@ export function runQualityChecks(input: QualityCheckInput): string[] {
     if (!/^状态[:：](待处理|进行中|已阻塞|已完成|已取消)/.test(firstLine)) flags.push('待办结构：正文首行应为状态标记（如「状态：待处理」）')
   }
 
-  return flags.slice(0, 8)
+  // 9) 死板填表腔：反复输出「未记录」说明模型在机械填模板字段，材料缺失处直接省略即可。
+  const unrecordedCount = body.split('未记录').length - 1
+  if (unrecordedCount >= 2) {
+    flags.push('填表检查：正文出现 ' + unrecordedCount + ' 处「未记录」，材料缺失的字段应直接省略，避免写成空表单')
+  }
+
+  // 10) 加粗要点堆砌：满屏「- **术语**：说明」是典型 AI 腔，连贯逻辑应改写为自然段。
+  const boldBulletLines = lines.filter((line) => /^[-*]\s+\*\*[^*]{1,30}\*\*[:：]/.test(line)).length
+  if (boldBulletLines >= 5 && lines.length > 0 && boldBulletLines / lines.length > 0.4) {
+    flags.push('表达检查：有 ' + boldBulletLines + ' 行采用「- **术语**：说明」的加粗要点堆砌，建议把连贯逻辑改写为自然段')
+  }
+
+  // 11) 代码翻译腔：高频出现机械直译短语时提示改写为因果与设计意图。
+  const TRANSLATION_PHRASES = ['该模块负责', '主要用于', '负责处理', '通过调用']
+  let translationHits = 0
+  for (const phrase of TRANSLATION_PHRASES) translationHits += body.split(phrase).length - 1
+  if (translationHits >= 3) {
+    flags.push('翻译腔检查：正文高频出现「该模块负责/主要用于/通过调用」类代码翻译表述（' + translationHits + ' 次），建议直接说明机制、因果与设计意图')
+  }
+
+  return flags.slice(0, 10)
 }
 
 /** 模型质检（第二层）：返回问题清单；调用失败或输出不合法时返回空数组（质检不拖垮主流程）。 */
