@@ -11,6 +11,7 @@
 import { all, get, run, type Db } from './db/db.js'
 import { newId } from './utils/id.js'
 import { errorMessage } from './http.js'
+import { classifyFailure, type FailureCategory } from './pipeline/model-output.js'
 
 export const TASK_STATUS = ['queued', 'running', 'succeeded', 'failed', 'cancelled'] as const
 export type TaskStatus = (typeof TASK_STATUS)[number]
@@ -43,6 +44,7 @@ export interface TaskRow {
   input: any
   errorCode: string | null
   errorDetail: string | null
+  failureCategory: FailureCategory | null
   startedAt: string | null
   finishedAt: string | null
   createdAt: string
@@ -66,6 +68,12 @@ function toTask(raw: any): TaskRow {
     input,
     errorCode: raw.error_code === null || raw.error_code === undefined ? null : String(raw.error_code),
     errorDetail: raw.error_detail === null || raw.error_detail === undefined ? null : String(raw.error_detail),
+    failureCategory: String(raw.status) === 'failed'
+      ? classifyFailure({
+        errorCode: raw.error_code === null || raw.error_code === undefined ? null : String(raw.error_code),
+        errorDetail: raw.error_detail === null || raw.error_detail === undefined ? null : String(raw.error_detail),
+      })
+      : null,
     startedAt: raw.started_at === null || raw.started_at === undefined ? null : new Date(Number(raw.started_at)).toISOString(),
     finishedAt: raw.finished_at === null || raw.finished_at === undefined ? null : new Date(Number(raw.finished_at)).toISOString(),
     createdAt: new Date(Number(raw.created_at)).toISOString(),
@@ -139,8 +147,8 @@ export function createTask(db: Db, input: CreateTaskInput): { task: TaskRow; dup
   return { task: withLogs(db, created), duplicate: false }
 }
 
-/** 失败/取消任务的重试：沿用 idem_key，attempt + 1，返回新任务。 */
-export function retryTask(db: Db, taskId: string): TaskRow {
+/** 失败/取消任务的重试：沿用 idem_key，attempt + 1，返回新任务；支持本次临时覆盖策略（不改动知识库配置）。 */
+export function retryTask(db: Db, taskId: string, options: { strategyOverride?: string | null } = {}): TaskRow {
   recoverInterruptedTasks(db)
   const previous = rowById(db, taskId)
   if (!previous) throw new TaskError('TASK_NOT_FOUND', 404, '任务不存在：' + taskId)
@@ -148,12 +156,18 @@ export function retryTask(db: Db, taskId: string): TaskRow {
     throw new TaskError('TASK_ALREADY_RUNNING', 409, '该任务正在执行，不能重试')
   }
   const id = newId('task')
+  const nextInput = { ...(previous.input && typeof previous.input === 'object' ? previous.input : {}) }
+  if (typeof options.strategyOverride === 'string' && options.strategyOverride !== '') {
+    nextInput.strategyOverride = options.strategyOverride
+    nextInput.strategy = options.strategyOverride
+  }
   run(
     db,
     "INSERT INTO tasks (id, kb_id, kind, status, progress, stage, idem_key, input, attempt, created_at) VALUES (?, ?, ?, 'queued', 0, ?, ?, ?, ?, ?)",
-    [id, previous.kbId, previous.kind, '排队中', previous.idemKey, JSON.stringify(previous.input ?? {}), previous.attempt + 1, Date.now()],
+    [id, previous.kbId, previous.kind, '排队中', previous.idemKey, JSON.stringify(nextInput), previous.attempt + 1, Date.now()],
   )
-  appendTaskLog(db, id, 'info', '重试任务已创建（第 ' + (previous.attempt + 1) + ' 次尝试，来源任务 ' + taskId + '）')
+  const suffix = typeof options.strategyOverride === 'string' && options.strategyOverride !== '' ? '，本次临时升档策略：' + options.strategyOverride : ''
+  appendTaskLog(db, id, 'info', '重试任务已创建（第 ' + (previous.attempt + 1) + ' 次尝试，来源任务 ' + taskId + suffix + '）')
   const created = rowById(db, id)
   if (!created) throw new TaskError('TASK_CREATE_FAILED', 500, '任务创建后无法读取')
   return withLogs(db, created)

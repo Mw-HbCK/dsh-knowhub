@@ -24,6 +24,7 @@ import { cancelTask, getTask, listTasks, retryTask, TaskError } from '../tasks.j
 import { executeInitialization, startInitializeTask } from '../pipeline/initialize.js'
 import { indexSummary, listIndexedFiles } from '../pipeline/index.js'
 import { executeIncremental, incrementalStatus, planIncremental, startIncrementalTask } from '../pipeline/incremental.js'
+import { classifyFailure, nextStrategy, STRATEGY_ORDER } from '../pipeline/model-output.js'
 import { ensureDocSources, listFileChanges, listRecheck, readGitStateRow } from '../pipeline/changes.js'
 
 function str(value: unknown): string {
@@ -258,19 +259,25 @@ export async function handleKbRequest(request: KbRequest): Promise<boolean> {
       writeOk(res, {
         knowledgeBaseId: id,
         count: rows.length,
-        calls: rows.map((raw: any) => ({
-          id: String(raw.id),
-          taskId: raw.task_id === null ? null : String(raw.task_id),
-          provider: String(raw.provider),
-          model: String(raw.model),
-          purpose: raw.purpose === null ? null : String(raw.purpose),
-          promptTokens: raw.prompt_tokens === null ? null : Number(raw.prompt_tokens),
-          completionTokens: raw.completion_tokens === null ? null : Number(raw.completion_tokens),
-          latencyMs: raw.latency_ms === null ? null : Number(raw.latency_ms),
-          finishKind: raw.finish_kind === null ? null : String(raw.finish_kind),
-          failureCode: raw.failure_code === null ? null : String(raw.failure_code),
-          createdAt: new Date(Number(raw.created_at)).toISOString(),
-        })),
+        calls: rows.map((raw: any) => {
+          const finishKind = raw.finish_kind === null ? null : String(raw.finish_kind)
+          const failureCode = raw.failure_code === null ? null : String(raw.failure_code)
+          const hasFailure = failureCode !== null || finishKind === 'max-tokens'
+          return {
+            id: String(raw.id),
+            taskId: raw.task_id === null ? null : String(raw.task_id),
+            provider: String(raw.provider),
+            model: String(raw.model),
+            purpose: raw.purpose === null ? null : String(raw.purpose),
+            promptTokens: raw.prompt_tokens === null ? null : Number(raw.prompt_tokens),
+            completionTokens: raw.completion_tokens === null ? null : Number(raw.completion_tokens),
+            latencyMs: raw.latency_ms === null ? null : Number(raw.latency_ms),
+            finishKind,
+            failureCode,
+            failureCategory: hasFailure ? classifyFailure({ finishKind, failureCode }) : null,
+            createdAt: new Date(Number(raw.created_at)).toISOString(),
+          }
+        }),
       })
       return true
     }
@@ -309,19 +316,42 @@ export async function handleKbRequest(request: KbRequest): Promise<boolean> {
         writeError(res, 404, 'KB_NOT_FOUND', '任务对应的知识库不存在')
         return true
       }
-      const task = retryTask(db(), previous.id)
-      const workspaceId = task.input?.workspaceId ?? kbRow.workspaceId ?? null
+      const body = (await readBody(req)) ?? {}
+      const currentStrategy = String(previous.input?.strategyOverride ?? previous.input?.strategy ?? kbRow.modelStrategy)
+      let strategyOverride: string | null = null
+      if (body.upgradeStrategy === true) {
+        const upgraded = nextStrategy(currentStrategy)
+        if (upgraded === null) {
+          writeError(res, 400, 'STRATEGY_ALREADY_MAX', '当前已是最高模型使用策略（quality），建议在「编辑配置」中换用非推理模型')
+          return true
+        }
+        strategyOverride = upgraded
+      } else if (typeof body.strategy === 'string' && body.strategy.trim() !== '') {
+        const requested = body.strategy.trim()
+        if (!(STRATEGY_ORDER as readonly string[]).includes(requested)) {
+          writeError(res, 400, 'STRATEGY_INVALID', '无效的模型使用策略：' + requested)
+          return true
+        }
+        strategyOverride = requested
+      }
+      const workspaceId = previous.input?.workspaceId ?? kbRow.workspaceId ?? null
       if (workspaceId === null || workspaceId === '') {
         writeError(res, 400, 'WORKSPACE_REQUIRED', '用户级知识库重试任务时必须指定工作区')
         return true
       }
       await assertWorkspace(ctx, workspaceId)
+      const task = retryTask(db(), previous.id, { strategyOverride })
+      const effectiveKb = strategyOverride !== null ? { ...kbRow, modelStrategy: strategyOverride as any } : kbRow
       if (previous.kind === 'incremental') {
-        executeIncremental({ ctx, db: db(), storageRoot: resolveStorageRoot(config), kb: kbRow, task, workspaceId })
+        executeIncremental({ ctx, db: db(), storageRoot: resolveStorageRoot(config), kb: effectiveKb, task, workspaceId })
       } else {
-        executeInitialization({ ctx, db: db(), storageRoot: resolveStorageRoot(config), kb: kbRow, task, workspaceId })
+        executeInitialization({ ctx, db: db(), storageRoot: resolveStorageRoot(config), kb: effectiveKb, task, workspaceId })
       }
-      writeOk(res, { task, message: '重试任务已启动' })
+      writeOk(res, {
+        task,
+        strategyUsed: effectiveKb.modelStrategy,
+        message: strategyOverride !== null ? '已使用「' + strategyOverride + '」策略启动本次重试（未修改知识库配置）' : '重试任务已启动',
+      })
       return true
     }
 

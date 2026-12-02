@@ -1281,11 +1281,18 @@ function KbView(props: any): any {
     }
   }
 
-  const retryTask = async (taskId: string) => {
+  const FAILURE_CATEGORY_LABEL: Record<string, string> = { truncated: '输出被截断', unreachable: '模型不可达', other: '其它错误' }
+  const STRATEGY_BUDGET_LABEL: Record<string, string> = { economy: '10000 tokens', balanced: '20000 tokens', quality: '50000 tokens' }
+  const nextStrategyTier = (strategy: string): string | null => (strategy === 'economy' ? 'balanced' : strategy === 'balanced' ? 'quality' : null)
+
+  const retryTask = async (taskId: string, upgradeStrategy = false) => {
     setInitBusy(true); setTaskError(null)
     try {
-      await request('/tasks/' + encodeURIComponent(taskId) + '/retry', { method: 'POST', body: {} })
-      notify('已提交重试任务（会记录新的尝试序号）')
+      const res = await request('/tasks/' + encodeURIComponent(taskId) + '/retry', {
+        method: 'POST',
+        body: upgradeStrategy ? { upgradeStrategy: true } : {},
+      })
+      notify(res?.message ?? '已提交重试任务（会记录新的尝试序号）')
       if (detail) await loadTaskData(detail.knowledgeBase.id)
     } catch (failure: any) {
       setTaskError(message(failure))
@@ -1321,7 +1328,21 @@ function KbView(props: any): any {
         h('button', { type: 'button', style: { ...styles.primary, ...(initBusy || activeTask !== null ? styles.buttonDisabled : {}) }, disabled: initBusy || activeTask !== null, onClick: () => void startInitialize() },
           activeTask !== null ? '初始化进行中…' : initBusy ? '提交中…' : '开始初始化'),
         activeTask !== null ? h('button', { type: 'button', style: styles.danger, className: 'kh-danger', onClick: () => void cancelTask(activeTask.id) }, '取消任务') : null,
-        latestTask !== null && latestTask.status === 'failed' ? h('button', { type: 'button', style: styles.button, className: 'kh-hover', disabled: initBusy, onClick: () => void retryTask(latestTask.id) }, '重试失败任务') : null,
+        latestTask !== null && latestTask.status === 'failed' ? h('button', { type: 'button', style: styles.button, className: 'kh-hover', disabled: initBusy, onClick: () => void retryTask(latestTask.id, false) }, '重试失败任务') : null,
+        (() => {
+          if (latestTask === null || latestTask.status !== 'failed' || latestTask.failureCategory !== 'truncated') return null
+          const used = String(latestTask.input?.strategyOverride ?? latestTask.input?.strategy ?? detail.knowledgeBase.modelStrategy ?? 'balanced')
+          const next = nextStrategyTier(used)
+          if (next === null) return null
+          return h('button', {
+            type: 'button',
+            style: styles.buttonPrimary,
+            className: 'kh-hover',
+            disabled: initBusy,
+            title: '仅本次重试临时升档，不改动知识库保存的配置',
+            onClick: () => void retryTask(latestTask.id, true),
+          }, '升一档策略重试（→ ' + next + '）')
+        })(),
         h('button', { type: 'button', style: styles.button, className: 'kh-hover', onClick: () => { if (detail) void loadTaskData(detail.knowledgeBase.id) } }, '刷新任务状态'),
       ),
       taskError !== null ? h('div', { style: { ...styles.error, margin: '10px 0 0' } }, message(taskError)) : null,
@@ -1329,17 +1350,33 @@ function KbView(props: any): any {
         : tasks.slice(0, 3).map((task: any) => h('div', { key: task.id, style: { ...styles.card, marginTop: '10px' } },
           h('div', { style: styles.cardTitle }, (TASK_KIND_LABEL[task.kind] ?? task.kind) + '任务 #' + task.id.slice(-8),
             h(Badge, { text: TASK_STATUS_LABEL[task.status] ?? task.status, style: task.status === 'failed' ? styles.badgeAmber : styles.badgeGreen }),
+            task.status === 'failed' && task.failureCategory ? h(Badge, { text: FAILURE_CATEGORY_LABEL[task.failureCategory] ?? task.failureCategory, style: styles.badgeAmber }) : null,
             h('span', { style: styles.hint }, '尝试 ' + (task.attempt ?? 1) + ' 次 · 创建于 ' + new Date(task.createdAt).toLocaleString('zh-CN')),
           ),
           h('div', { style: styles.progressTrack }, h('div', { style: { ...styles.progressBar, width: String(Math.max(0, Math.min(100, Number(task.progress ?? 0)))) + '%', background: task.status === 'failed' ? 'var(--dsw-alias-state-error-primary)' : 'var(--dsw-alias-state-business-primary)' } })),
           h('div', { style: { ...styles.meta } },
             h('span', null, '进度：' + Number(task.progress ?? 0) + '%'),
             h('span', null, '阶段：' + (task.stage ?? '—')),
+            task.input?.strategy ? h('span', null, '策略：' + task.input.strategy + (STRATEGY_BUDGET_LABEL[task.input.strategy] ? '（' + STRATEGY_BUDGET_LABEL[task.input.strategy] + '）' : '') + (task.input.strategyOverride ? ' · 临时升档' : '')) : null,
             task.errorCode ? h('span', null, '错误码：' + task.errorCode) : null,
             task.errorDetail ? h('span', null, '错误：' + task.errorDetail) : null,
           ),
           task.status === 'failed'
-            ? h('div', { style: { ...styles.hint, marginTop: '4px' } }, '提示：模型调用失败时，点右上角「编辑配置」→「测试模型」可直接确认该模型当前能否调通；若提示输出被截断，换一个非推理模型或把「模型使用策略」调高。')
+            ? (() => {
+              const used = String(task.input?.strategyOverride ?? task.input?.strategy ?? detail.knowledgeBase.modelStrategy ?? 'balanced')
+              if (task.failureCategory === 'truncated') {
+                const next = nextStrategyTier(used)
+                return h('div', { style: { ...styles.hint, marginTop: '4px' } },
+                  next !== null
+                    ? '归因：输出被截断（当前档位 ' + used + ' / ' + (STRATEGY_BUDGET_LABEL[used] ?? '—') + '）。可直接点击上方「升一档策略重试（→ ' + next + '）」，仅本次生效、不改动原配置。'
+                    : '归因：输出被截断（当前已是最高档位 quality / 50000 tokens），建议在「编辑配置」中换用非推理模型。',
+                )
+              }
+              if (task.failureCategory === 'unreachable') {
+                return h('div', { style: { ...styles.hint, marginTop: '4px' } }, '归因：模型不可达（凭据、baseURL 或模型名配置问题），请点右上角「编辑配置」→「测试模型」确认该模型当前能否调通。')
+              }
+              return h('div', { style: { ...styles.hint, marginTop: '4px' } }, '提示：模型调用失败时，点右上角「编辑配置」→「测试模型」可直接确认该模型当前能否调通。')
+            })()
             : null,
           task.logs && task.logs.length > 0 ? h('pre', { style: styles.logs },
             task.logs.slice(-12).map((item: any) => '[' + new Date(item.at).toLocaleTimeString('zh-CN') + '] ' + item.level + ' ' + item.message).join('\n'),
@@ -1360,6 +1397,7 @@ function KbView(props: any): any {
           h('span', null, '用途：' + (call.purpose ?? '—')),
           h('span', null, 'tokens：' + (call.promptTokens ?? 0) + ' → ' + (call.completionTokens ?? 0)),
           h('span', null, '耗时：' + (call.latencyMs ?? 0) + 'ms'),
+          call.failureCategory ? h(Badge, { text: FAILURE_CATEGORY_LABEL[call.failureCategory] ?? call.failureCategory, style: styles.badgeAmber }) : null,
           call.failureCode ? h('span', { style: { color: 'var(--dsw-alias-state-error-primary)' } }, '失败码：' + call.failureCode) : null,
         ))),
       h('div', { style: styles.divider }),
@@ -1652,6 +1690,45 @@ function SearchView(props: any): any {
 
 // ---------- 诊断 ----------
 
+function ReviewSelfCheckCard(props: any): any {
+  const { check } = props
+  if (!check) return null
+  const findings = Array.isArray(check.findings) ? check.findings : []
+  const kbs = Array.isArray(check.kbs) ? check.kbs : []
+  const storage = check.storage ?? {}
+  return h('div', { style: { ...styles.card, marginTop: '10px' } },
+    h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' } },
+      h('div', { style: { fontWeight: 600, fontSize: '13px' } }, '待审核队列自检结论'),
+      h(Badge, { text: check.ok ? '无异常' : '发现 ' + findings.length + ' 项线索', style: check.ok ? styles.badgeGreen : styles.badgeAmber }),
+    ),
+    h('div', { style: { ...styles.hint, marginTop: '6px' } }, check.summary),
+    h('div', { style: { ...styles.hint, marginTop: '4px', fontSize: '12px' } },
+      '当前存储根：' + (storage.activeRoot ?? '—') + '（来源：' + (storage.source === 'config' ? '配置' : storage.source === 'pointer' ? '位置指针' : '默认目录') + '）' +
+      (storage.pointerRoot ? ' · 指针指向：' + storage.pointerRoot : ''),
+    ),
+    findings.length > 0 ? h('div', { style: { marginTop: '8px', display: 'flex', flexDirection: 'column', gap: '6px' } },
+      findings.map((item: any, idx: number) => h('div', {
+        key: idx,
+        style: {
+          padding: '8px 10px',
+          borderRadius: '8px',
+          fontSize: '12px',
+          lineHeight: '18px',
+          border: '1px solid var(--dsw-alias-border-l2)',
+          background: item.severity === 'warn' ? 'var(--dsw-alias-state-warning-bg, rgba(245, 158, 11, 0.08))' : 'var(--dsw-alias-bg-l2, rgba(127,127,127,0.06))',
+        },
+      }, item.message)),
+    ) : null,
+    kbs.length > 0 ? h('div', { style: { marginTop: '8px', display: 'flex', flexDirection: 'column', gap: '4px' } },
+      kbs.map((kb: any) => h('div', { key: kb.kbId, style: { fontSize: '12px', color: 'var(--dsw-alias-label-secondary)' } },
+        '· ' + kb.kbName + '（' + (kb.scope === 'user' ? '用户级' : '工作区') + '）：待审核 ' + kb.pendingTotal +
+        '（草稿 ' + kb.drafts + ' / 候选 ' + kb.proposals + ' / 冲突 ' + kb.conflicts + ' / 过时 ' + kb.stale + '）' +
+        (kb.lastTask ? ' · 最近任务：' + (kb.lastTask.kind === 'initialize' ? '初始化' : '增量') + ' ' + kb.lastTask.status + '（产出 ' + kb.lastTask.producedCount + '）' : ' · 尚未执行生成任务'),
+      )),
+    ) : null,
+  )
+}
+
 function DiagnosticsView(): any {
   const [data, setData] = R.useState(null)
   const [error, setError] = R.useState(null)
@@ -1666,8 +1743,10 @@ function DiagnosticsView(): any {
       setBusy(null)
     }
   }
+  const selfCheck = data && typeof data === 'object' ? (data as any).reviewSelfCheck ?? null : null
   return h('div', null,
     h('div', { style: styles.row },
+      h('button', { type: 'button', style: styles.buttonPrimary, className: 'kh-hover', disabled: busy !== null, onClick: () => void run('待审核自检', '/diagnose?section=reviewSelfCheck') }, '待审核一键自检'),
       h('button', { type: 'button', style: styles.button, className: 'kh-hover', disabled: busy !== null, onClick: () => void run('读取诊断', '/diagnose') }, '运行环境诊断'),
       h('button', { type: 'button', style: styles.button, className: 'kh-hover', disabled: busy !== null, onClick: () => void run('读取模型目录', '/models') }, '模型目录'),
       h('button', { type: 'button', style: styles.button, className: 'kh-hover', disabled: busy !== null, onClick: () => void run('SQLite 探针', '/sqlite') }, 'SQLite / FTS5'),
@@ -1675,6 +1754,7 @@ function DiagnosticsView(): any {
     ),
     busy !== null ? h('div', { style: styles.hint }, busy) : null,
     error !== null ? h('div', { style: styles.error }, error) : null,
+    selfCheck ? h(ReviewSelfCheckCard, { check: selfCheck }) : null,
     h('pre', { style: { ...styles.pre, marginTop: '10px' } }, data === null ? '（点击上方按钮读取真实数据）' : JSON.stringify(data, null, 2)),
     h('div', { style: styles.hint }, '数据来源：宿主 /knowhub/api/*，真实调用 DSH 的 workspaceRegistry / llm / node:sqlite。'),
   )
@@ -3356,6 +3436,29 @@ function SettingsInjectionCard(props: any): any {
   const form = props.form ?? {}
   const patch = typeof props.patch === 'function' ? props.patch : () => {}
   const box = (key: string, label: string, hintText: string) => settingsCheckbox(form, patch, key, label, hintText)
+  const [previewOpen, setPreviewOpen] = R.useState(false)
+  const [previewData, setPreviewData] = R.useState(null)
+  const [previewBusy, setPreviewBusy] = R.useState(false)
+  const [previewError, setPreviewError] = R.useState(null)
+
+  const loadPreview = () => {
+    const params = new URLSearchParams()
+    params.set('injectEnabled', form.injectEnabled === true ? '1' : '0')
+    params.set('injectIncludeUser', form.injectIncludeUser === true ? '1' : '0')
+    params.set('injectIncludeWorkspace', form.injectIncludeWorkspace === true ? '1' : '0')
+    if (form.injectMaxChars !== undefined && form.injectMaxChars !== '') params.set('injectMaxChars', String(form.injectMaxChars))
+    if (form.injectMaxTitles !== undefined && form.injectMaxTitles !== '') params.set('injectMaxTitles', String(form.injectMaxTitles))
+    setPreviewBusy(true); setPreviewError(null)
+    request('/injection/preview?' + params.toString())
+      .then((value: any) => { setPreviewData(value) })
+      .catch((failure: any) => { setPreviewError(message(failure)) })
+      .then(() => { setPreviewBusy(false) })
+  }
+
+  R.useEffect(() => {
+    if (previewOpen) loadPreview()
+  }, [previewOpen, form.injectEnabled, form.injectIncludeUser, form.injectIncludeWorkspace, form.injectMaxChars, form.injectMaxTitles])
+
   return h('div', { style: styles.card },
     h('div', { style: styles.cardTitle }, '知识注入', h('span', { style: form.injectEnabled === true ? styles.badgeGreen : styles.badgeAmber }, form.injectEnabled === true ? '已开启' : '已关闭')),
     h('div', { style: styles.hint, marginBottom: '10px' }, '每轮对话开始前，把「已批准知识」的标题级摘要注入系统提示，让模型知道有哪些长期知识可用；完整正文由检索工具按需读取。关闭后不再注入，检索工具仍然可用。'),
@@ -3366,6 +3469,31 @@ function SettingsInjectionCard(props: any): any {
       h('div', { style: { ...styles.field, flex: '1 1 160px' } }, h('label', { style: styles.label }, '摘要最大字符数（300–4000）'), h('input', { type: 'number', style: styles.input, value: form.injectMaxChars ?? 900, onChange: (event: any) => patch({ injectMaxChars: event.target.value }) })),
       h('div', { style: { ...styles.field, flex: '1 1 160px' } }, h('label', { style: styles.label }, '最多列出标题数（1–20）'), h('input', { type: 'number', style: styles.input, value: form.injectMaxTitles ?? 6, onChange: (event: any) => patch({ injectMaxTitles: event.target.value }) })),
     ),
+    h('div', { style: { ...styles.row, marginTop: '8px', alignItems: 'center' } },
+      h('button', { type: 'button', style: styles.button, className: 'kh-hover', onClick: () => setPreviewOpen(!previewOpen) }, previewOpen ? '收起注入预览' : '预览当前工作区注入摘要'),
+      previewOpen ? h('button', { type: 'button', style: styles.button, className: 'kh-hover', disabled: previewBusy, onClick: loadPreview }, previewBusy ? '刷新中…' : '刷新预览') : null,
+      previewOpen ? h('span', { style: styles.hint }, '按当前表单参数实时 dry-run；需点击下方「保存设置」后对新会话生效。') : null,
+    ),
+    previewOpen ? h('div', { style: { marginTop: '10px', padding: '10px', borderRadius: '8px', border: '1px solid var(--dsw-alias-border-l2)', background: 'var(--dsw-alias-bg-l1, var(--dsw-alias-bg-layer-1))' } },
+      previewError !== null ? h('div', { style: styles.error }, previewError) : null,
+      previewData === null && previewBusy ? h('div', { style: styles.hint }, '正在生成注入预览…') : null,
+      previewData !== null ? h('div', null,
+        h('div', { style: { ...styles.meta, marginTop: 0 } },
+          h('span', null, '作用域：' + (previewData.scope?.workspaceId ? '工作区 ' + (previewData.scope.workspaceTitle ?? previewData.scope.workspaceId) : '仅用户级共享')),
+          h('span', null, '可见知识库：' + (previewData.visibleKbs ?? []).length + ' 个'),
+          h('span', null, '字符：' + (previewData.charCount ?? 0) + ' / ' + (previewData.maxChars ?? 900)),
+          h('span', null, '核心记忆：' + (previewData.counts?.coreIncluded ?? 0) + ' 条 · 标题：' + (previewData.counts?.titlesIncluded ?? 0) + ' / ' + (previewData.counts?.maxTitles ?? 6)),
+          previewData.charTruncated ? h(Badge, { text: '已按字符上限截断', style: styles.badgeAmber }) : null,
+        ),
+        h('pre', { style: { ...styles.pre, marginTop: '8px', maxHeight: '220px' } }, previewData.text && previewData.text !== '' ? previewData.text : '（当前设置与作用域下不会注入任何知识摘要）'),
+        (previewData.dropped ?? []).length > 0 ? h('div', { style: { marginTop: '8px' } },
+          h('div', { style: { fontSize: '12px', fontWeight: 600, marginBottom: '4px' } }, '被预算截掉的已批准知识（' + previewData.dropped.length + ' 条）'),
+          previewData.dropped.slice(0, 15).map((item: any) => h('div', { key: item.id, style: { fontSize: '12px', color: 'var(--dsw-alias-label-secondary)', lineHeight: '18px' } },
+            '· 《' + item.title + '》（' + (item.reason === 'char_limit' ? '超出字符预算' : '超出标题数上限') + '）',
+          )),
+        ) : null,
+      ) : null,
+    ) : null,
   )
 }
 

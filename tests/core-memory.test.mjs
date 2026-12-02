@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { openDatabase } from '../lib/host/db/db.js'
+import { closeDatabase, openDatabase } from '../lib/host/db/db.js'
 import { createKnowledgeBase } from '../lib/host/kb/store.js'
 import { createDocument } from '../lib/host/search.js'
 import { isCoreMemory, listCoreMemory } from '../lib/host/core-memory.js'
@@ -26,8 +26,9 @@ await test('isCoreMemory 口径：已批准 + 非 unverified + memory/preference
 })
 
 const root = mkdtempSync(join(tmpdir(), 'knowhub-core-'))
+let db
 try {
-  const db = openDatabase(root)
+  db = openDatabase(root)
   const kb = await createKnowledgeBase(db, { name: '核心记忆测试库', scope: 'user', modelProvider: 'amd', modelId: 'm', modelStrategy: 'balanced' }, { storageRoot: root })
   const mk = (input) => createDocument(db, root, kb, { tags: [], confidence: 0.8, ...input })
   await mk({ title: '核心记忆甲', kind: 'memory', body: '项目部署在 Ubuntu 24.04，数据目录固定。\n\n适用范围：项目级\n调用条件：讨论部署时', status: 'approved', verifyState: 'observed' })
@@ -41,6 +42,7 @@ try {
     assert.deepEqual(core.map((item) => item.title).sort(), ['核心偏好', '核心记忆甲'])
   })
 } finally {
+  closeDatabase(root)
   rmSync(root, { recursive: true, force: true })
 }
 

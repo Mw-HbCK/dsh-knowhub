@@ -611,14 +611,15 @@ export async function runIncremental(input: IncrementalInput): Promise<any> {
   summary.recheckOpen = rechecked.length
   progress(100, '已完成')
   if (summary.failures.length > 0 && summary.modelCalls > 0 && summary.proposals + summary.updatedDrafts + summary.staleProposals === 0) {
-    throw new IncrementalError('MODEL_OUTPUT_INVALID', '本次增量更新没有产生任何可用文档：' + summary.failures.join('；'))
+    const hasTruncated = summary.failures.some((item: string) => item.includes('MODEL_OUTPUT_TRUNCATED') || item.includes('模型输出被截断'))
+    throw new IncrementalError(hasTruncated ? 'MODEL_OUTPUT_TRUNCATED' : 'MODEL_OUTPUT_INVALID', '本次增量更新没有产生任何可用文档：' + summary.failures.join('；'))
   }
   return summary
 }
 
 /** 启动增量更新任务（同一知识库同时只允许一个）。 */
 export function startIncrementalTask(input: { ctx: any; db: Db; storageRoot: string; kb: KbRow; workspaceId?: string | null }): { task: TaskRow; duplicate: boolean } {
-  const created = createTask(input.db, { kbId: input.kb.id, kind: 'incremental', idemKey: 'incremental:' + input.kb.id, input: { workspaceId: input.workspaceId ?? input.kb.workspaceId ?? null } })
+  const created = createTask(input.db, { kbId: input.kb.id, kind: 'incremental', idemKey: 'incremental:' + input.kb.id, input: { workspaceId: input.workspaceId ?? input.kb.workspaceId ?? null, strategy: input.kb.modelStrategy } })
   const task = created.task
   if (created.duplicate) return { task, duplicate: true }
   void runTask({

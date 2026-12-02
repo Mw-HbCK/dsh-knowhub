@@ -55,7 +55,7 @@ export function createRouter(ctx: any, config: any, options: RouterOptions = {})
           writeOk(res, { name: 'dsh-knowhub', time: new Date().toISOString(), endpoints: [
             'GET /knowhub/api/ping',
             'GET /knowhub/api/version',
-            'GET /knowhub/api/diagnose?section=all|runtime|storage|workspaces|models|sqlite|tools',
+            'GET /knowhub/api/diagnose?section=all|runtime|storage|workspaces|models|sqlite|tools|reviewSelfCheck',
             'GET /knowhub/api/workspaces?path=',
             'GET /knowhub/api/models',
             'GET /knowhub/api/sqlite',
@@ -98,6 +98,7 @@ export function createRouter(ctx: any, config: any, options: RouterOptions = {})
             'GET /knowhub/api/overview',
             'GET /knowhub/api/documents?kind=&status=&verifyState=&q=&kbId=&limit=&page=',
             'GET|PATCH /knowhub/api/settings',
+            'GET /knowhub/api/injection/preview',
             'POST /knowhub/api/settings/storage/migrate {target,dryRun?}',
             'GET|POST /knowhub/api/backups',
             'GET /knowhub/api/backups/stats',

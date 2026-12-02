@@ -8,6 +8,17 @@
 
 ## [Unreleased]
 
+### 新增
+
+- **「待审核为空」一键自检（C-1）**：`GET /knowhub/api/diagnose?section=reviewSelfCheck` 与设置页「待审核一键自检」聚合当前存储根、位置指针、潜在多存储根数据库、各知识库待审核计数与最近生成任务产出日志，直接输出结论式排查线索（正常时显示「无异常」），不修改任何数据。
+- **模型截断失败归因与升档重试（C-2）**：任务与模型调用记录（`GET /kb/:id/llm-calls`）新增结构化归因分类 `failureCategory`（`truncated` 输出被截断 / `unreachable` 模型不可达 / `other` 其它错误）；`POST /tasks/:id/retry` 支持 `{ upgradeStrategy: true }` 仅对本次重试临时升一档策略（`economy → balanced → quality`），不修改知识库保存的配置；知识库详情在截断失败处直接提供「升一档策略重试」按钮，最高档仍截断时明确建议换用非推理模型。
+- **注入摘要预览（C-4）**：新增只读接口 `GET /knowhub/api/injection/preview` 与设置页「预览当前工作区注入摘要」，直接复用真实注入拼装逻辑做 dry-run，按服务端 `cwd` 严格隔离作用域，实时展示当前作用域将注入的摘要全文、字符/标题占用与被预算截掉的已批准知识清单。
+
+### 修复
+
+- 修复 `tests/core-memory.test.mjs` 与 `tests/diagrams.test.mjs` 在清理临时目录前未调用 `closeDatabase` 导致 Windows 下 `rmSync` 报 `EPERM` 的测试失败。
+- 修复增量更新所有模型调用均因截断失败时错误码被吞为 `MODEL_OUTPUT_INVALID` 的问题，现保留 `MODEL_OUTPUT_TRUNCATED` 以便正确归因。
+
 ## [0.11.0] - 2026-11-15
 
 知识生产系统优化与 Archify 深度集成全量发布（W1–W5）：Prompt 分层与 Wiki 两段式生成、七类知识独立策略、提炼价值判断与 relation 机制、Memory 双层口径与增量护栏、规则质检、Archify 图表生产集成（新增 doc_diagrams 数据表，迁移 v8）。同时包含 0.10.2 的两项修复（技能提供方改名、浏览页签作用域）。

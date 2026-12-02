@@ -3,8 +3,7 @@ import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { openDatabase } from '../lib/host/db/db.js'
-import { get } from '../lib/host/db/db.js'
+import { closeDatabase, get, openDatabase } from '../lib/host/db/db.js'
 import { createKnowledgeBase } from '../lib/host/kb/store.js'
 import { createDocument } from '../lib/host/search.js'
 import { parseWikiPlan } from '../lib/host/pipeline/prompts/wiki-plan.js'
@@ -54,8 +53,9 @@ mkdirSync(workspace, { recursive: true })
 writeFileSync(join(workspace, 'README.md'), '# 示例项目\n\n宿主层与面板两部分组成。\n', 'utf8')
 writeFileSync(join(workspace, 'package.json'), '{"name":"demo"}\n', 'utf8')
 
+let db
 try {
-  const db = openDatabase(storageRoot)
+  db = openDatabase(storageRoot)
 
   await test('迁移 v8：doc_diagrams 表存在', () => {
     const row = get(db, "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'doc_diagrams'")
@@ -111,6 +111,7 @@ try {
     fakeState.mode = 'ok'
   })
 } finally {
+  closeDatabase(storageRoot)
   rmSync(root, { recursive: true, force: true })
 }
 
