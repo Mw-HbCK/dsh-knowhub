@@ -14,8 +14,16 @@
 - **模型截断失败归因与升档重试（C-2）**：任务与模型调用记录（`GET /kb/:id/llm-calls`）新增结构化归因分类 `failureCategory`（`truncated` 输出被截断 / `unreachable` 模型不可达 / `other` 其它错误）；`POST /tasks/:id/retry` 支持 `{ upgradeStrategy: true }` 仅对本次重试临时升一档策略（`economy → balanced → quality`），不修改知识库保存的配置；知识库详情在截断失败处直接提供「升一档策略重试」按钮，最高档仍截断时明确建议换用非推理模型。
 - **注入摘要预览（C-4）**：新增只读接口 `GET /knowhub/api/injection/preview` 与设置页「预览当前工作区注入摘要」，直接复用真实注入拼装逻辑做 dry-run，按服务端 `cwd` 严格隔离作用域，实时展示当前作用域将注入的摘要全文、字符/标题占用与被预算截掉的已批准知识清单。
 
+### 变更
+
+- **人类知识化生成提示词与上下文优化**：
+  - L0 写作规则（`prompts/writing-rules.ts`）与全套 L1 任务提示词（`wiki-plan` / `wiki-write` / `wiki-update` / `cards` / `memory` / `distill` / `quality`）统一对齐「成熟开源项目架构师 / 资深同事交接文档」口吻：先建心智模型与主流程、强调设计意图与踩坑边界、附正反对比微示例以消除代码翻译腔与加粗要点堆砌，去掉卡片中的「未记录」填表腔（保留 `memory` 的 `适用范围/调用条件` 与 `todo` 的首行状态约定）。
+  - 初始化上下文组装（`pipeline/initialize.ts`）新增主要目录区域分布概览，优先补充仓库内架构/设计类文档摘录，并在 balanced/quality 策略下放宽单文件证据摘录至 4000 字符，帮助规划阶段按人类认知路径而非文件夹名字切分 Wiki。
+  - 规则质检（`pipeline/quality.ts`）新增三项零模型调用检查：死板填表腔（多次「未记录」）、满屏 `- **术语**：说明` 加粗要点堆砌、高频代码翻译腔（「该模块负责/主要用于/通过调用」）。
+
 ### 修复
 
+- 修复 `prompts/cards.ts` 与 `prompts/memory.ts` 中各类知识策略段缺失类型前缀（`decision/convention/issue/todo/memory/preference`）的提示词缺陷。
 - 修复 `tests/core-memory.test.mjs` 与 `tests/diagrams.test.mjs` 在清理临时目录前未调用 `closeDatabase` 导致 Windows 下 `rmSync` 报 `EPERM` 的测试失败。
 - 修复增量更新所有模型调用均因截断失败时错误码被吞为 `MODEL_OUTPUT_INVALID` 的问题，现保留 `MODEL_OUTPUT_TRUNCATED` 以便正确归因。
 
