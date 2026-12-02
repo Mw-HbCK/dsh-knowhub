@@ -19,6 +19,7 @@ import { resolveStorageRoot } from './paths.js'
 import { createProposal, recordConflict, recordReviewLog } from './review.js'
 import { buildDistillSystem } from './pipeline/prompts/distill.js'
 import { runQualityChecks } from './pipeline/quality.js'
+import { normalizeKnowledgeBody } from './pipeline/initialize.js'
 import { DOC_KINDS, getDocument } from './search.js'
 import { resolveScope } from './scope.js'
 import { readSettings } from './settings.js'
@@ -117,7 +118,7 @@ export function parseCandidates(text: string): ParsedCandidates {
     const record = (item ?? {}) as any
     const title = sanitizeDistilledText(str(record.title)).slice(0, 80)
     const kind = str(record.kind)
-    const body = sanitizeDistilledText(typeof record.body === 'string' ? record.body : '').slice(0, 4000)
+    const body = normalizeKnowledgeBody(kind, sanitizeDistilledText(typeof record.body === 'string' ? record.body : '').slice(0, 4000))
     const confidenceRaw = Number(record.confidence)
     const confidence = Number.isFinite(confidenceRaw) ? Math.max(0, Math.min(1, confidenceRaw)) : 0.5
     if (title === '') { rejected.push({ title: '', reason: '标题为空' }); continue }

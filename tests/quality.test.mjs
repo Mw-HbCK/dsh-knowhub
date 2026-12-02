@@ -1,6 +1,7 @@
 // W4：规则质检（runQualityChecks 纯函数）——套话/重复/列表占比/空泛标题/来源/引用/记忆结构/待办状态行。
 import assert from 'node:assert/strict'
 import { runQualityChecks } from '../lib/host/pipeline/quality.js'
+import { normalizeKnowledgeBody } from '../lib/host/pipeline/initialize.js'
 import { buildCardsPrompt } from '../lib/host/pipeline/prompts/cards.js'
 import { buildMemoryPrompt } from '../lib/host/pipeline/prompts/memory.js'
 import { buildWikiPlanPrompt } from '../lib/host/pipeline/prompts/wiki-plan.js'
@@ -98,6 +99,21 @@ await test('Prompt 契约：卡片与记忆提示词包含完整类型标签与�
   const plan = buildWikiPlanPrompt('上下文', 8)
   assert.ok(plan.includes('文档大纲'))
   assert.ok(plan.includes('认知路径'))
+
+  const cardsWithDedup = buildCardsPrompt(['待办'], '上下文', '- [decision] 《默认许可证》：摘要')
+  assert.ok(cardsWithDedup.includes('严禁重复或换个类型再写同一件事'))
+  assert.ok(cardsWithDedup.includes('《默认许可证》'))
+})
+
+await test('排版规范化：todo 状态行与 memory 元信息强制空行独立成段，不再粘成文字壁', () => {
+  const todo = normalizeKnowledgeBody('todo', '状态：待处理 当前 config.yaml 仍是全部放行，需要切回白名单。')
+  assert.equal(todo, '状态：待处理\n\n当前 config.yaml 仍是全部放行，需要切回白名单。')
+
+  const mem = normalizeKnowledgeBody('memory', '测试必须全部离线运行，不依赖外网。 适用范围：项目级。 调用条件：编写或修改测试时想起。')
+  assert.equal(mem, '测试必须全部离线运行，不依赖外网。\n\n适用范围：项目级。\n\n调用条件：编写或修改测试时想起。')
+
+  const wall = '这是一段很长的单段正文用于验证文字壁检查。'.repeat(16)
+  assert.ok(runQualityChecks({ title: '测试标题', kind: 'decision', body: wall, sources: [] }).some((f) => f.includes('排版检查')))
 })
 
 console.log('')
